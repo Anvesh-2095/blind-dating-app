@@ -34,6 +34,7 @@ func NewClient(conversationID, userID string, conn *websocket.Conn) *Client {
 
 	room.addClient(client)
 	go client.writePump()
+	log.Println("NewClient:", userID, "joined conversation", conversationID)
 
 	return client
 }
@@ -42,6 +43,7 @@ func NewClient(conversationID, userID string, conn *websocket.Conn) *Client {
 // Safe to call once per client, typically from a deferred call after the
 // connection's read loop exits.
 func (c *Client) Close() {
+	log.Println("Client.Close:", c.userID, "leaving conversation", c.conversationID)
 	c.room.removeClient(c.userID)
 	close(c.send)
 }

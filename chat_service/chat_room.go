@@ -1,6 +1,10 @@
 package main
 
-import "sync"
+import (
+	"context"
+	"log"
+	"sync"
+)
 
 // chatRoom groups the clients currently connected to a single
 // conversation so a message can be pushed to everyone in it.
@@ -21,12 +25,14 @@ func (r *chatRoom) addClient(c *Client) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.clients[c.userID] = c
+	log.Println("chatRoom:", r.conversationID, "- client", c.userID, "added, room now has", len(r.clients), "connected client(s)")
 }
 
 func (r *chatRoom) removeClient(userID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.clients, userID)
+	log.Println("chatRoom:", r.conversationID, "- client", userID, "removed, room now has", len(r.clients), "connected client(s)")
 }
 
 func (r *chatRoom) push(message []byte) {
@@ -35,6 +41,12 @@ func (r *chatRoom) push(message []byte) {
 	for _, client := range r.clients {
 		client.Push(message)
 	}
+}
+
+func (r *chatRoom) getClient(userID string) *Client {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.clients[userID]
 }
 
 var (
@@ -50,22 +62,45 @@ func getOrCreateRoom(conversationID string) *chatRoom {
 
 	room, ok := chatRooms[conversationID]
 	if !ok {
+		log.Println("getOrCreateRoom: creating new room for conversation", conversationID)
 		room = newChatRoom(conversationID)
 		chatRooms[conversationID] = room
 	}
 	return room
 }
 
-// PushToRoom delivers message to every client currently connected to the
-// given conversation. If the room doesn't exist yet (no one has joined),
-// this is a no-op.
-func PushToRoom(conversationID string, message []byte) {
+// DeliverMessage sends message to both participants of conversationID:
+// directly if a participant is currently connected, or via their Redis
+// offline queue otherwise so it's delivered the next time they connect.
+func DeliverMessage(ctx context.Context, conversationID string, message []byte) error {
+	log.Println("DeliverMessage: looking up participants for conversation", conversationID)
+	userID1, userID2, err := GetConversationParticipants(ctx, conversationID)
+	if err != nil {
+		log.Println("DeliverMessage: could not look up participants for", conversationID, ":", err)
+		return err
+	}
+
 	chatRoomsMu.RLock()
 	room, ok := chatRooms[conversationID]
 	chatRoomsMu.RUnlock()
 
-	if !ok {
-		return
+	for _, userID := range []string{userID1, userID2} {
+		var client *Client
+		if ok {
+			client = room.getClient(userID)
+		}
+
+		if client != nil {
+			log.Println("DeliverMessage:", userID, "is online, pushing message directly")
+			client.Push(message)
+			continue
+		}
+
+		log.Println("DeliverMessage:", userID, "is offline, queuing message")
+		if err := QueueOfflineMessage(ctx, userID, message); err != nil {
+			log.Println("DeliverMessage: failed to queue offline message for", userID, ":", err)
+		}
 	}
-	room.push(message)
+
+	return nil
 }
