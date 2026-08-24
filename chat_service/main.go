@@ -110,6 +110,36 @@ func getMessagesHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"messages": messages})
 }
 
+func deleteOldConversationsHandler(c *gin.Context) {
+	cutoff := time.Now().AddDate(0, -1, 0)
+	log.Println("deleteOldConversations: deleting conversations created before", cutoff)
+
+	deleted, err := DeleteOldConversations(c.Request.Context(), cutoff)
+	if err != nil {
+		log.Println("deleteOldConversations: failed:", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	log.Println("deleteOldConversations: deleted", len(deleted), "conversation(s)")
+
+	convIDsByUser := make(map[string]map[string]struct{})
+	for _, dc := range deleted {
+		for _, userID := range []string{dc.UserID1, dc.UserID2} {
+			if convIDsByUser[userID] == nil {
+				convIDsByUser[userID] = make(map[string]struct{})
+			}
+			convIDsByUser[userID][dc.ID] = struct{}{}
+		}
+	}
+	for userID, convIDs := range convIDsByUser {
+		if err := RemoveQueuedConversations(c.Request.Context(), userID, convIDs); err != nil {
+			log.Println("deleteOldConversations: failed to prune offline queue for", userID, ":", err)
+		}
+	}
+
+	c.JSON(http.StatusOK, gin.H{"deleted": len(deleted)})
+}
+
 func main() {
 	log.Println("connecting to database...")
 	pool, err := ConnectDB()
@@ -131,7 +161,8 @@ func main() {
 	router.POST("/messages", sendMessageHandler)
 	router.GET("/conversations/:id/messages", getMessagesHandler)
 	router.POST("/conversations", createConversationHandler)
-	log.Println("routes registered: GET /ws, POST /messages, GET /conversations/:id/messages, POST /conversations")
+	router.DELETE("/conversations/old", deleteOldConversationsHandler)
+	log.Println("routes registered: GET /ws, POST /messages, GET /conversations/:id/messages, POST /conversations, DELETE /conversations/old")
 
 	addr := ":8080"
 	log.Println("chat service listening on", addr)

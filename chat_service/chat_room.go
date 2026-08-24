@@ -104,7 +104,7 @@ func DeliverMessage(ctx context.Context, conversationID, senderUserID string, me
 		}
 
 		log.Println("DeliverMessage:", userID, "is offline, queuing message")
-		if err := QueueOfflineMessage(ctx, userID, messageID, message); err != nil {
+		if err := QueueOfflineMessage(ctx, userID, conversationID, messageID, message); err != nil {
 			log.Println("DeliverMessage: failed to queue offline message for", userID, ":", err)
 		}
 	}

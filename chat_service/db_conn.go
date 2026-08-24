@@ -160,6 +160,76 @@ func CreateConversation(ctx context.Context, userID1, userID2 string) (string, e
 	return conversationID, nil
 }
 
+// DeletedConversation identifies a conversation removed by
+// DeleteOldConversations, along with its two participants, so callers can
+// also prune anything keyed on conversation ID outside of Postgres (e.g.
+// each participant's Redis offline queue).
+type DeletedConversation struct {
+	ID      string
+	UserID1 string
+	UserID2 string
+}
+
+// DeleteOldConversations permanently deletes every conversation (and its
+// messages) created before olderThan, and returns the deleted conversations.
+func DeleteOldConversations(ctx context.Context, olderThan time.Time) ([]DeletedConversation, error) {
+	log.Println("DeleteOldConversations: deleting conversations created before", olderThan)
+
+	tx, err := DB.Begin(ctx)
+	if err != nil {
+		log.Println("DeleteOldConversations: failed to begin transaction:", err)
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	rows, err := tx.Query(ctx, `
+		SELECT id, user_id_1, user_id_2 FROM conversations WHERE created_at < $1
+	`, olderThan)
+	if err != nil {
+		log.Println("DeleteOldConversations: failed to select old conversations:", err)
+		return nil, err
+	}
+	deleted := make([]DeletedConversation, 0)
+	for rows.Next() {
+		var dc DeletedConversation
+		if err := rows.Scan(&dc.ID, &dc.UserID1, &dc.UserID2); err != nil {
+			rows.Close()
+			log.Println("DeleteOldConversations: failed to scan old conversation:", err)
+			return nil, err
+		}
+		deleted = append(deleted, dc)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		log.Println("DeleteOldConversations: row iteration failed:", err)
+		return nil, err
+	}
+	rows.Close()
+
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM messages
+		WHERE conversation_id IN (SELECT id FROM conversations WHERE created_at < $1)
+	`, olderThan); err != nil {
+		log.Println("DeleteOldConversations: failed to delete messages:", err)
+		return nil, err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM conversations WHERE created_at < $1
+	`, olderThan); err != nil {
+		log.Println("DeleteOldConversations: failed to delete conversations:", err)
+		return nil, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		log.Println("DeleteOldConversations: failed to commit transaction:", err)
+		return nil, err
+	}
+
+	log.Println("DeleteOldConversations: deleted", len(deleted), "conversation(s)")
+	return deleted, nil
+}
+
 // GetConversationParticipants returns the two user IDs that belong to a
 // conversation, regardless of who is currently connected to it.
 func GetConversationParticipants(ctx context.Context, conversationID string) (string, string, error) {
