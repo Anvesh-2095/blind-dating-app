@@ -66,18 +66,78 @@ func ensureSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	return err
 }
 
-// SaveMessage persists one chat message against its conversation.
-func SaveMessage(ctx context.Context, conversationID, userID, message string, isRead bool, createdAt time.Time) error {
-	_, err := DB.Exec(ctx, `
+// SaveMessage persists one chat message against its conversation and
+// returns the generated message ID.
+func SaveMessage(ctx context.Context, conversationID, userID, message string, isRead bool, createdAt time.Time) (int64, error) {
+	var id int64
+	err := DB.QueryRow(ctx, `
 		INSERT INTO messages (conversation_id, user_id, message, is_read, created_at)
 		VALUES ($1, $2, $3, $4, $5)
-	`, conversationID, userID, message, isRead, createdAt)
+		RETURNING id
+	`, conversationID, userID, message, isRead, createdAt).Scan(&id)
 	if err != nil {
 		log.Println("SaveMessage: insert failed for conversation", conversationID, ":", err)
+		return 0, err
+	}
+	log.Println("SaveMessage: message from", userID, "saved to conversation", conversationID, "with id", id)
+	return id, nil
+}
+
+// MarkMessageRead flips a message's is_read flag to true. Called once the
+// message has actually been pushed onto a recipient's websocket connection,
+// whether delivered live or drained from their offline queue.
+func MarkMessageRead(ctx context.Context, messageID int64) error {
+	_, err := DB.Exec(ctx, `
+		UPDATE messages SET is_read = true WHERE id = $1
+	`, messageID)
+	if err != nil {
+		log.Println("MarkMessageRead: update failed for message", messageID, ":", err)
 		return err
 	}
-	log.Println("SaveMessage: message from", userID, "saved to conversation", conversationID)
+	log.Println("MarkMessageRead: message", messageID, "marked as read")
 	return nil
+}
+
+// Message is one persisted chat message row.
+type Message struct {
+	ID             int64     `json:"id"`
+	ConversationID string    `json:"conversation_id"`
+	UserID         string    `json:"user_id"`
+	Message        string    `json:"message"`
+	IsRead         bool      `json:"is_read"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// GetMessages returns every message in a conversation, oldest first.
+func GetMessages(ctx context.Context, conversationID string) ([]Message, error) {
+	rows, err := DB.Query(ctx, `
+		SELECT id, conversation_id, user_id, message, is_read, created_at
+		FROM messages
+		WHERE conversation_id = $1
+		ORDER BY created_at ASC, id ASC
+	`, conversationID)
+	if err != nil {
+		log.Println("GetMessages: query failed for conversation", conversationID, ":", err)
+		return nil, err
+	}
+	defer rows.Close()
+
+	messages := make([]Message, 0)
+	for rows.Next() {
+		var m Message
+		if err := rows.Scan(&m.ID, &m.ConversationID, &m.UserID, &m.Message, &m.IsRead, &m.CreatedAt); err != nil {
+			log.Println("GetMessages: scan failed for conversation", conversationID, ":", err)
+			return nil, err
+		}
+		messages = append(messages, m)
+	}
+	if err := rows.Err(); err != nil {
+		log.Println("GetMessages: row iteration failed for conversation", conversationID, ":", err)
+		return nil, err
+	}
+
+	log.Println("GetMessages:", len(messages), "message(s) found for conversation", conversationID)
+	return messages, nil
 }
 
 // CreateConversation persists a new connection between exactly two users

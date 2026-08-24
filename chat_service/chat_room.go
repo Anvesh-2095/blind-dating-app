@@ -72,7 +72,9 @@ func getOrCreateRoom(conversationID string) *chatRoom {
 // DeliverMessage sends message to both participants of conversationID:
 // directly if a participant is currently connected, or via their Redis
 // offline queue otherwise so it's delivered the next time they connect.
-func DeliverMessage(ctx context.Context, conversationID string, message []byte) error {
+// messageID is the DB row message was persisted as; senderUserID is
+// excluded from the is_read update since it's the sender's own message.
+func DeliverMessage(ctx context.Context, conversationID, senderUserID string, messageID int64, message []byte) error {
 	log.Println("DeliverMessage: looking up participants for conversation", conversationID)
 	userID1, userID2, err := GetConversationParticipants(ctx, conversationID)
 	if err != nil {
@@ -93,11 +95,16 @@ func DeliverMessage(ctx context.Context, conversationID string, message []byte) 
 		if client != nil {
 			log.Println("DeliverMessage:", userID, "is online, pushing message directly")
 			client.Push(message)
+			if userID != senderUserID {
+				if err := MarkMessageRead(ctx, messageID); err != nil {
+					log.Println("DeliverMessage: failed to mark message", messageID, "as read for", userID, ":", err)
+				}
+			}
 			continue
 		}
 
 		log.Println("DeliverMessage:", userID, "is offline, queuing message")
-		if err := QueueOfflineMessage(ctx, userID, message); err != nil {
+		if err := QueueOfflineMessage(ctx, userID, messageID, message); err != nil {
 			log.Println("DeliverMessage: failed to queue offline message for", userID, ":", err)
 		}
 	}

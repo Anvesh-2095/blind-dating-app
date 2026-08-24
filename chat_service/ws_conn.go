@@ -41,9 +41,12 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		log.Println("failed to drain offline queue for", userID, ":", err)
 	}
-	for i, msg := range queued {
+	for i, qm := range queued {
 		log.Println("handleWS: delivering queued message", i+1, "of", len(queued), "to", userID)
-		client.Push(msg)
+		client.Push(qm.Payload)
+		if err := MarkMessageRead(r.Context(), qm.ID); err != nil {
+			log.Println("handleWS: failed to mark queued message", qm.ID, "as read for", userID, ":", err)
+		}
 	}
 
 	defer func() {
@@ -61,12 +64,14 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 		log.Printf("received in conversation %s from %s: %s", conversationID, userID, msg)
 
 		log.Println("handleWS: saving message from", userID)
-		if err := SaveMessage(r.Context(), conversationID, userID, string(msg), false, time.Now()); err != nil {
+		messageID, err := SaveMessage(r.Context(), conversationID, userID, string(msg), false, time.Now())
+		if err != nil {
 			log.Println("failed to save message:", err)
+			continue
 		}
 
 		log.Println("handleWS: delivering message from", userID)
-		if err := DeliverMessage(r.Context(), conversationID, msg); err != nil {
+		if err := DeliverMessage(r.Context(), conversationID, userID, messageID, msg); err != nil {
 			log.Println("failed to deliver message:", err)
 		}
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"os"
 
@@ -9,6 +10,14 @@ import (
 )
 
 var RDB *redis.Client
+
+// QueuedMessage is one offline-queued message: the DB id it corresponds to
+// (so it can be marked read once delivered) plus the raw payload to push
+// to the client unchanged.
+type QueuedMessage struct {
+	ID      int64  `json:"id"`
+	Payload []byte `json:"payload"`
+}
 
 func ConnectRedis() (*redis.Client, error) {
 	addr := os.Getenv("REDIS_ADDR")
@@ -32,10 +41,18 @@ func offlineQueueKey(userID string) string {
 }
 
 // QueueOfflineMessage appends a message payload to a user's offline queue,
-// to be delivered the next time they connect.
-func QueueOfflineMessage(ctx context.Context, userID string, payload []byte) error {
+// to be delivered the next time they connect. messageID is the DB row this
+// payload was persisted as, so it can be marked read once actually delivered.
+func QueueOfflineMessage(ctx context.Context, userID string, messageID int64, payload []byte) error {
 	log.Println("QueueOfflineMessage: queuing message for offline user", userID)
-	if err := RDB.RPush(ctx, offlineQueueKey(userID), payload).Err(); err != nil {
+
+	data, err := json.Marshal(QueuedMessage{ID: messageID, Payload: payload})
+	if err != nil {
+		log.Println("QueueOfflineMessage: failed to marshal envelope for", userID, ":", err)
+		return err
+	}
+
+	if err := RDB.RPush(ctx, offlineQueueKey(userID), data).Err(); err != nil {
 		log.Println("QueueOfflineMessage: failed to queue for", userID, ":", err)
 		return err
 	}
@@ -45,7 +62,7 @@ func QueueOfflineMessage(ctx context.Context, userID string, payload []byte) err
 
 // DrainOfflineQueue returns, and atomically removes, every message queued
 // for userID. Called when a user connects so they receive what they missed.
-func DrainOfflineQueue(ctx context.Context, userID string) ([][]byte, error) {
+func DrainOfflineQueue(ctx context.Context, userID string) ([]QueuedMessage, error) {
 	key := offlineQueueKey(userID)
 	log.Println("DrainOfflineQueue: draining queue for", userID)
 
@@ -58,9 +75,14 @@ func DrainOfflineQueue(ctx context.Context, userID string) ([][]byte, error) {
 	}
 
 	values := rangeCmd.Val()
-	messages := make([][]byte, len(values))
-	for i, v := range values {
-		messages[i] = []byte(v)
+	messages := make([]QueuedMessage, 0, len(values))
+	for _, v := range values {
+		var qm QueuedMessage
+		if err := json.Unmarshal([]byte(v), &qm); err != nil {
+			log.Println("DrainOfflineQueue: failed to unmarshal queued message for", userID, ":", err)
+			continue
+		}
+		messages = append(messages, qm)
 	}
 	log.Println("DrainOfflineQueue:", len(messages), "queued message(s) found for", userID)
 	return messages, nil
