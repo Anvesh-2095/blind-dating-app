@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"log"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -25,7 +27,15 @@ func main() {
 	}
 	log.Printf("connected to cassandra at %s (keyspace %q)", strings.Join(hosts, ","), keyspace)
 
-	hub := chat.NewHub(store)
+	roomTTL := envDuration("ROOM_TTL", time.Hour)
+	sweepEvery := envDuration("ROOM_SWEEP_INTERVAL", 5*time.Minute)
+
+	hub := chat.NewHub(store, roomTTL)
+
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	hub.StartExpiryWorker(ctx, sweepEvery)
+	log.Printf("expiring rooms older than %s, sweeping every %s", roomTTL, sweepEvery)
 
 	router := gin.Default()
 	router.GET("/", hub.HandleViewer)
@@ -43,4 +53,17 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func envDuration(key string, fallback time.Duration) time.Duration {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		log.Printf("%s=%q is not a duration, using %s", key, v, fallback)
+		return fallback
+	}
+	return d
 }

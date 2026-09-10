@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
@@ -22,7 +23,12 @@ var upgrader = websocket.Upgrader{
 
 // HandleCreateRoom creates a fresh room and returns its unique ID.
 func (h *Hub) HandleCreateRoom(c *gin.Context) {
-	room := h.CreateRoom()
+	room, err := h.CreateRoom(c.Request.Context())
+	if err != nil {
+		log.Printf("chat: create room: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not create room"})
+		return
+	}
 	c.JSON(http.StatusCreated, gin.H{"room_id": room.ID})
 }
 
@@ -118,9 +124,19 @@ func (h *Hub) HandleJoinRoom(c *gin.Context) {
 		return
 	}
 
-	room, ok := h.GetRoom(roomID)
-	if !ok {
+	// Revives a dormant room: a conversation outlives the connections in it.
+	room, err := h.JoinableRoom(c.Request.Context(), roomID)
+	if errors.Is(err, ErrRoomNotFound) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "room not found"})
+		return
+	}
+	if errors.Is(err, ErrRoomExpired) {
+		c.JSON(http.StatusGone, gin.H{"error": "room expired"})
+		return
+	}
+	if err != nil {
+		log.Printf("chat: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not open room"})
 		return
 	}
 	if room.Count() >= MaxClientsPerRoom {

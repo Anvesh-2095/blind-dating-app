@@ -91,6 +91,15 @@ func (s *CassandraStore) EnsureSchema() error {
 	}
 
 	if err := s.session.Query(`
+		CREATE TABLE IF NOT EXISTS rooms (
+			room_id    text PRIMARY KEY,
+			created_at timestamp
+		)
+	`).Exec(); err != nil {
+		return fmt.Errorf("chat: create rooms table: %w", err)
+	}
+
+	if err := s.session.Query(`
 		CREATE TABLE IF NOT EXISTS read_receipts (
 			room_id      text,
 			user_id      text,
@@ -196,6 +205,39 @@ func (s *CassandraStore) SaveReadReceipt(ctx context.Context, roomID, userID str
 		INSERT INTO read_receipts (room_id, user_id, last_read_ts)
 		VALUES (?, ?, ?)
 	`, roomID, userID, readAt).WithContext(ctx).Exec()
+}
+
+// SaveRoom records that a room exists, so it can be rejoined after every
+// participant has disconnected and the in-memory session is gone.
+func (s *CassandraStore) SaveRoom(ctx context.Context, roomID string) error {
+	return s.session.Query(`
+		INSERT INTO rooms (room_id, created_at) VALUES (?, ?)
+	`, roomID, time.Now()).WithContext(ctx).Exec()
+}
+
+// RoomCreatedAt returns when a room was created and whether it still exists,
+// regardless of whether anyone is connected or anything has been said in it.
+func (s *CassandraStore) RoomCreatedAt(ctx context.Context, roomID string) (time.Time, bool, error) {
+	var createdAt time.Time
+	err := s.session.Query(`
+		SELECT created_at FROM rooms WHERE room_id = ?
+	`, roomID).WithContext(ctx).Scan(&createdAt)
+
+	if err == gocql.ErrNotFound {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("chat: look up room %s: %w", roomID, err)
+	}
+	return createdAt, true, nil
+}
+
+// DeleteRoom removes a room's record, making it unjoinable. The transcript
+// in messages/attachments is deliberately left in place.
+func (s *CassandraStore) DeleteRoom(ctx context.Context, roomID string) error {
+	return s.session.Query(`
+		DELETE FROM rooms WHERE room_id = ?
+	`, roomID).WithContext(ctx).Exec()
 }
 
 // RoomReadReceipt is one user's read position within a room.

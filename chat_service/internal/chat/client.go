@@ -109,6 +109,20 @@ func (c *Client) readPump() {
 	}
 }
 
+// close tells the client why it is being disconnected and shuts the socket.
+// Closing the connection makes readPump return, which unwinds the rest of
+// the client's lifecycle through its deferred Leave.
+//
+// WriteControl is safe to call concurrently with writePump's writes.
+func (c *Client) close(reason string) {
+	_ = c.conn.WriteControl(
+		websocket.CloseMessage,
+		websocket.FormatCloseMessage(websocket.CloseNormalClosure, reason),
+		time.Now().Add(writeWait),
+	)
+	c.conn.Close()
+}
+
 // sendError tells this client why its frame was rejected. Dropped if the
 // client's queue is already full — it is only advisory.
 func (c *Client) sendError(reason, detail string) {

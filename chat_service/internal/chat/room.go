@@ -50,8 +50,9 @@ func (r *Room) Join(c *Client) error {
 	return nil
 }
 
-// Leave removes a client from the room. If the room becomes empty it is
-// dropped from the owning hub; otherwise the remaining peer is notified.
+// Leave removes a client from the room. When the last client goes, the live
+// session is released; the conversation itself persists and the room can be
+// rejoined later. Otherwise the remaining peer is notified.
 func (r *Room) Leave(c *Client) {
 	r.mu.Lock()
 	if _, ok := r.clients[c]; ok {
@@ -62,7 +63,7 @@ func (r *Room) Leave(c *Client) {
 	r.mu.Unlock()
 
 	if empty {
-		r.hub.removeRoom(r.ID)
+		r.hub.releaseIfEmpty(r)
 		return
 	}
 	r.broadcastSystem("peer_left", 1)
@@ -80,6 +81,21 @@ func (r *Room) Broadcast(sender *Client, data []byte) {
 		case c.send <- data:
 		default:
 		}
+	}
+}
+
+// closeAll disconnects everyone in the room with a reason. Each client's
+// readPump then unwinds normally, calling Leave.
+func (r *Room) closeAll(reason string) {
+	r.mu.RLock()
+	clients := make([]*Client, 0, len(r.clients))
+	for c := range r.clients {
+		clients = append(clients, c)
+	}
+	r.mu.RUnlock()
+
+	for _, c := range clients {
+		c.close(reason)
 	}
 }
 
