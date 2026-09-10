@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conversation Viewer</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --panel: #ffffff;
+    --border: #e2e5ea;
+    --text: #1b1f24;
+    --muted: #6b7280;
+    --accent: #2563eb;
+    --bubble-a: #eef2ff;
+    --bubble-b: #e8f5e9;
+    --danger: #b42318;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171c;
+      --panel: #1c2027;
+      --border: #2c323b;
+      --text: #e6e8eb;
+      --muted: #98a2b3;
+      --accent: #60a5fa;
+      --bubble-a: #1e2a45;
+      --bubble-b: #1c3327;
+      --danger: #f97066;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  header {
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    padding: 14px 20px;
+    position: sticky;
+    top: 0;
+    z-index: 5;
+  }
+  h1 { font-size: 15px; margin: 0 0 10px; letter-spacing: -0.01em; }
+  .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  input[type=text] {
+    flex: 1 1 340px;
+    min-width: 220px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 13px;
+  }
+  button {
+    padding: 8px 14px;
+    border: 1px solid var(--accent);
+    border-radius: 6px;
+    background: var(--accent);
+    color: #fff;
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 500;
+  }
+  button:hover { opacity: 0.9; }
+  label.toggle { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+  main { max-width: 860px; margin: 0 auto; padding: 20px; }
+  .stats {
+    display: flex;
+    gap: 18px;
+    flex-wrap: wrap;
+    padding: 12px 16px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    margin-bottom: 18px;
+  }
+  .stat .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
+  .stat .value { font-size: 16px; font-weight: 600; margin-top: 2px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
+  .live { background: #16a34a; }
+  .idle { background: var(--muted); }
+  .row { display: flex; margin-bottom: 12px; }
+  .row.right { justify-content: flex-end; }
+  .bubble {
+    max-width: 72%;
+    padding: 9px 13px;
+    border-radius: 12px;
+    background: var(--bubble-a);
+    border: 1px solid var(--border);
+  }
+  .row.right .bubble { background: var(--bubble-b); }
+  .meta { font-size: 11px; color: var(--muted); margin-bottom: 3px; display: flex; gap: 8px; }
+  .who { font-weight: 600; color: var(--text); }
+  .body { white-space: pre-wrap; word-break: break-word; }
+  .attachment {
+    margin-top: 7px;
+    padding: 8px 10px;
+    border: 1px dashed var(--border);
+    border-radius: 8px;
+    background: var(--panel);
+    font-size: 12px;
+  }
+  .attachment img { max-width: 100%; border-radius: 6px; display: block; margin-top: 6px; }
+  .attachment a { color: var(--accent); word-break: break-all; }
+  .badge {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--border);
+    color: var(--muted);
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .receipts { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--border); }
+  .receipts h2 { font-size: 12px; text-transform: uppercase; color: var(--muted); letter-spacing: 0.05em; margin: 0 0 8px; }
+  .receipt { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); }
+  .receipt b { color: var(--text); }
+  .empty, .error { padding: 40px 20px; text-align: center; color: var(--muted); }
+  .error { color: var(--danger); }
+  .unread-line {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 16px 0;
+    color: var(--danger);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+  }
+  .unread-line::before, .unread-line::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: currentColor;
+    opacity: 0.35;
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Conversation Viewer</h1>
+  <div class="controls">
+    <input type="text" id="room" placeholder="room id (uuid)" spellcheck="false">
+    <button id="load">Load</button>
+    <label class="toggle"><input type="checkbox" id="auto"> auto-refresh (2s)</label>
+  </div>
+</header>
+
+<main>
+  <div id="out"><div class="empty">Enter a room ID to load its transcript.</div></div>
+</main>
+
+<script>
+const roomInput = document.getElementById("room");
+const out = document.getElementById("out");
+const autoBox = document.getElementById("auto");
+let timer = null;
+
+const params = new URLSearchParams(location.search);
+if (params.get("room")) {
+  roomInput.value = params.get("room");
+  load();
+}
+
+document.getElementById("load").onclick = load;
+roomInput.onkeydown = e => { if (e.key === "Enter") load(); };
+autoBox.onchange = () => {
+  clearInterval(timer);
+  if (autoBox.checked) timer = setInterval(load, 2000);
+};
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, ch => (
+    {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]
+  ));
+}
+
+function fmt(ms) {
+  const d = new Date(ms);
+  return d.toLocaleString(undefined, {
+    month: "short", day: "numeric",
+    hour: "2-digit", minute: "2-digit", second: "2-digit"
+  });
+}
+
+async function load() {
+  const room = roomInput.value.trim();
+  if (!room) return;
+
+  history.replaceState(null, "", "?room=" + encodeURIComponent(room));
+
+  let data;
+  try {
+    const res = await fetch(`/conversations/${encodeURIComponent(room)}`);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      out.innerHTML = `<div class="error">${res.status} — ${esc(err.error || res.statusText)}</div>`;
+      return;
+    }
+    data = await res.json();
+  } catch (e) {
+    out.innerHTML = `<div class="error">Could not reach the server: ${esc(e.message)}</div>`;
+    return;
+  }
+
+  render(data);
+}
+
+function render(data) {
+  const msgs = data.messages || [];
+  const reads = data.read_receipts || [];
+
+  // First distinct sender goes left, the second goes right.
+  const senders = [...new Set(msgs.map(m => m.from))];
+
+  const stats = `
+    <div class="stats">
+      <div class="stat"><div class="label">Messages</div><div class="value">${msgs.length}</div></div>
+      <div class="stat"><div class="label">Participants</div><div class="value">${senders.length || "—"}</div></div>
+      <div class="stat"><div class="label">Room</div><div class="value">
+        <span class="dot ${data.room_is_active ? "live" : "idle"}"></span>${data.room_is_active ? "active" : "not in memory"}
+      </div></div>
+      <div class="stat"><div class="label">Connected now</div><div class="value">${data.connected_now} / 2</div></div>
+    </div>`;
+
+  if (!msgs.length) {
+    out.innerHTML = stats + `<div class="empty">No messages stored for this room yet.</div>`;
+    return;
+  }
+
+  // Draw a divider where the *least*-read participant stopped reading.
+  let unreadAfter = null;
+  if (reads.length) {
+    unreadAfter = Math.min(...reads.map(r => r.last_read_ts));
+  }
+  let dividerDrawn = false;
+
+  const body = msgs.map(m => {
+    const side = senders.indexOf(m.from) === 1 ? "right" : "left";
+    let divider = "";
+    if (unreadAfter !== null && !dividerDrawn && m.ts > unreadAfter) {
+      divider = `<div class="unread-line">unread</div>`;
+      dividerDrawn = true;
+    }
+
+    let att = "";
+    if (m.attachment) {
+      const a = m.attachment;
+      att = `<div class="attachment">
+          <span class="badge">${esc(a.type)}</span>
+          ${a.mime_type ? " " + esc(a.mime_type) : ""}
+          <div><a href="${esc(a.url)}" target="_blank" rel="noreferrer">${esc(a.url)}</a></div>
+          ${a.type === "image" ? `<img src="${esc(a.url)}" alt="" onerror="this.remove()">` : ""}
+        </div>`;
+    }
+
+    return divider + `
+      <div class="row ${side}">
+        <div class="bubble">
+          <div class="meta"><span class="who">${esc(m.from)}</span><span>${fmt(m.ts)}</span></div>
+          ${m.body ? `<div class="body">${esc(m.body)}</div>` : ""}
+          ${att}
+        </div>
+      </div>`;
+  }).join("");
+
+  const receipts = reads.length ? `
+    <div class="receipts">
+      <h2>Read receipts</h2>
+      ${reads.map(r => `<div class="receipt"><b>${esc(r.user_id)}</b> read up to ${fmt(r.last_read_ts)}</div>`).join("")}
+    </div>` : `
+    <div class="receipts"><h2>Read receipts</h2><div class="receipt">none recorded</div></div>`;
+
+  out.innerHTML = stats + body + receipts;
+}
+</script>
+</body>
+</html>
