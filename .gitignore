@@ -1,1 +1,6 @@
 **/.env
+
+**/claude_context/
+**/claude_context/*
+
+CLAUDE_CODE_CONTEXT.md

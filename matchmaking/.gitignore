@@ -1,0 +1,14 @@
+# secrets
+.env
+keys/
+
+# build output
+bin/
+*.exe
+
+# scratch
+tmp/
+
+# editors
+.idea/
+.vscode/
