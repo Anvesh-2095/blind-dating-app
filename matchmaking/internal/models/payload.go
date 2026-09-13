@@ -1,22 +1,33 @@
 package models
 
-// Vectors carries one slice per trait category.
+// Vectors maps a trait category name to that user's vector for it.
 //
-// A nil slice means "this user has no data for this category" and drives the
-// dynamic weight normalization in §7.2. Go marshals a nil slice to JSON null
-// and unmarshals null back to nil, so absence survives the round trip through
-// Redis without a separate presence flag.
+// An open map rather than a fixed struct (04 §3.3, invariant 15a): categories
+// grow — date_idea and affection are already here, and subjective prompts will
+// keep arriving. A struct makes each new one a coordinated redeploy of both
+// binaries, and a skewed deploy order silently zeroes that category for every
+// user until the second binary lands. Pooling never looks inside; it
+// unmarshals, stores, and re-marshals.
 //
-// This is a struct rather than a map[string][]float64 deliberately: the field
-// set is fixed by the profile schema, a typo in a map key would fail silently
-// at runtime, and struct field access needs no hashing in the engine's hot loop.
-type Vectors struct {
-	Music    []float64 `json:"music"`
-	Books    []float64 `json:"books"`
-	Cinema   []float64 `json:"cinema"`
-	Travel   []float64 `json:"travel"`
-	ChatOwn  []float64 `json:"chat_own"`
-	ChatPref []float64 `json:"chat_pref"`
+// The authority on which categories count is CATEGORY_WEIGHTS, not this map.
+// A category here but not in the weights is ignored; one in the weights but
+// not here is missing data — exactly I_k = 0.
+//
+// CONSTRAINT: reduced match vectors, 64-128 dimensions. Raw LLM embeddings
+// (~1536 dims) must never appear here — one such category costs ~20 KB per
+// user, and a 500-user MGET would move 10 MB every 15s (04 §3.5).
+type Vectors map[string][]float64
+
+// Has reports whether the user has usable data for a category — the I_k test
+// of 04 §6.2.
+//
+// The length check is not redundant with the comma-ok. JSON null unmarshals to
+// a key that IS present holding a nil slice, so `ok` alone would report data
+// for a category the user never filled in — pulling its weight into the
+// denominator and quietly depressing every score that user gets.
+func (v Vectors) Has(category string) bool {
+	vec, ok := v[category]
+	return ok && len(vec) > 0
 }
 
 // JoinRequest is the body the API Gateway POSTs to /api/v1/pool/join.

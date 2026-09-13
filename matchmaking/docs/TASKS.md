@@ -4,14 +4,14 @@ Dependency-ordered. **Do one task per session. Stop at the boundary.**
 
 Each task states: what it owns, what it must not touch, which design sections govern it, and the check that proves it done.
 
-Read `CLAUDE.md` first.
+Read `../CLAUDE.md` first (module root).
 
 ---
 
 ## Progress
 
 - [x] **T—** `internal/config`, `internal/models`, `internal/spatial`, `internal/store`
-- [ ] **T0** Verify the spatial ring test *(blocking)*
+- [x] **T0** Verify the spatial ring test *(blocking)* — green 2026-09-12
 - [ ] **T1** `internal/obs` — logging and metrics
 - [ ] **T2** `internal/auth` — RS256 middleware
 - [ ] **T3** `internal/events` — Kafka interface + no-op
@@ -691,6 +691,6 @@ Carry these forward; do not resolve them unilaterally.
 - [ ] `go test ./... -v` green, including both integration suites
 - [ ] Both binaries start, serve, and shut down cleanly
 - [ ] A user can join, be matched, and receive the result over SSE
-- [ ] All 17 invariants in `CLAUDE.md` hold, with the tests that prove each
+- [ ] All 18 invariants in `../CLAUDE.md` hold, with the tests that prove each
 - [ ] `/metrics` exposes the §12 collectors
 - [ ] No hardcoded numeric values outside `config`

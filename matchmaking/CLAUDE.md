@@ -54,8 +54,8 @@ Each was decided deliberately. If a change appears to require breaking one, **st
 |---|---|---|
 | `internal/config` | done | Env → struct, fail-fast validation |
 | `internal/models` | done | `JoinRequest`, `QueuePayload`, `Vectors`, SSE events |
-| `internal/spatial` | done | H3 wrapper + tests. **Ring test never run — see TASKS.md T0** |
-| | | `h3_test.go` relocated into `internal/spatial/` on 2026-09-12; it had been sitting in `claude_context/`, which is why T0 had never executed |
+| `internal/spatial` | done, **verified** | H3 wrapper + tests. T0 green 2026-09-12: rings are 1/6/12, not filled disks |
+| | | Measured reach at res 7 is shorter than 04 §7 claims — k=1 ≈ 2–3 km, k=2 ≈ 4–5 km, not 3–4 / 6. Decided to leave §7 as written and keep `MAX_K=2`; see `CLAUDE_CODE_CONTEXT.md` §8.2a. Do not tune the ladder off §7's reach column. |
 | `internal/store` | done, untested | Compiles; never touched a live Redis |
 | `internal/obs` | not started | T1 |
 | `internal/auth` | not started | T2 |

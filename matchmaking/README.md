@@ -9,7 +9,8 @@ They deploy independently and share only Redis. They live in one module
 because they share Redis key formats, the queue payload struct, and the Lua
 scripts — in separate modules that coupling would drift silently.
 
-See `01_SPATIAL_POOLING_SERVICE_DESIGN.md` for the full design.
+See `docs/01_SPATIAL_POOLING_SERVICE_DESIGN.md` for the full design, `docs/04_MATCHMAKING_DESIGN_FROZEN_V1.md`
+for the binding spec, and `CLAUDE.md` for the invariants.
 
 ## Build
 
