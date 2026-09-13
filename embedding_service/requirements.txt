@@ -1,0 +1,16 @@
+# Verified against Python 3.14 on 2026-09-13.
+#
+# numpy is deliberately absent: it is needed for the projection and vector
+# math in a later batch, but the 2.2.x line has no cp314 wheels and falls back
+# to a source build that fails. Add it when that batch lands, pinned to a
+# version publishing 3.14 wheels — do not re-add it speculatively.
+fastapi==0.141.1
+uvicorn[standard]==0.52.4
+pydantic==2.13.4
+pydantic-settings==2.15.0
+httpx==0.28.1
+redis==8.1.0
+# Vector store client. The thin HTTP client is all the service needs; running a
+# Chroma server locally needs the full `chromadb` package instead, and the two
+# cannot be installed side by side (both provide the `chromadb` module).
+chromadb-client==1.5.9

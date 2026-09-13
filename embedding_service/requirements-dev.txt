@@ -1,0 +1,4 @@
+# Test-only dependencies. Not installed in the service image.
+-r requirements.txt
+pytest==9.0.1
+fakeredis==2.38.0

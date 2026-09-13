@@ -1,0 +1,29 @@
+# --- secrets ---
+# Note: .env is ignored, .env.example is NOT (the pattern matches exactly ".env")
+**/.env
+**/keys/
+
+# --- IDE / editors ---
+**/.idea/
+**/.vscode/
+*.iml
+
+# --- build output ---
+**/bin/
+*.exe
+
+# --- downloaded model weights (scripts/download_models.py) ---
+# Scoped to model_service: a bare "models/" rule would also ignore
+# matchmaking/internal/models, which is Go source.
+model_service/models/
+
+# --- local Chroma server data ---
+chroma_data/
+
+# --- scratch ---
+**/tmp/
+
+# --- agent working files ---
+# Design documentation IS tracked: docs/, matchmaking/docs/, matchmaking/CLAUDE.md.
+# This file is Claude Code's own generated scratch context, not project documentation.
+CLAUDE_CODE_CONTEXT.md
