@@ -93,6 +93,19 @@ func (s *Store) OldestN(ctx context.Context, hex string, n int64) ([]string, err
 	return ids, nil
 }
 
+// QueueMembers returns every user in a hex queue, oldest first.
+//
+// Unlike OldestN this applies no cap: the ghost reaper must consider everyone,
+// because a dead user sitting past the batch cap still occupies a slot and
+// would never be reached by the engine.
+func (s *Store) QueueMembers(ctx context.Context, hex string) ([]string, error) {
+	ids, err := s.rdb.ZRange(ctx, QueueKey(s.resolution, hex), 0, -1).Result()
+	if err != nil {
+		return nil, fmt.Errorf("list queue members %s: %w", hex, err)
+	}
+	return ids, nil
+}
+
 // GetPayloads bulk-reads payloads for the engine's gather step (§6).
 // Missing entries are skipped, not errors — a user may have been dequeued
 // between the ZRANGE and this call.

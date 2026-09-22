@@ -1,6 +1,9 @@
 package store
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // Key formats (§3). Both binaries derive keys through these functions so a
 // format change cannot drift between writer and reader.
@@ -43,9 +46,42 @@ func MaxKSeenKey(userID string) string { return "maxk_seen:" + userID }
 // CooldownKey caches cooldown_until, write-through (§11).
 func CooldownKey(userID string) string { return "cooldown:" + userID }
 
+// notifyPrefix is defined once so NotifyChannel and UserIDFromNotifyChannel
+// cannot drift apart.
+const notifyPrefix = "notify:"
+
 // NotifyChannel is the per-user Pub/Sub channel (§6.1).
-func NotifyChannel(userID string) string { return "notify:" + userID }
+func NotifyChannel(userID string) string { return notifyPrefix + userID }
+
+// UserIDFromNotifyChannel is the inverse, used by the pooling fan-out loop to
+// route an incoming message to the right SSE stream.
+//
+// The CHANNEL NAME is the authority on who a message is for, never a user ID
+// inside the payload. Redis delivered it to this channel because this instance
+// subscribed to it; trusting a field in the body instead would let a malformed
+// or hostile publisher redirect a match notification to somebody else's stream.
+//
+// Returns false for a channel that is not a notify channel, or one with an
+// empty user ID.
+func UserIDFromNotifyChannel(channel string) (string, bool) {
+	id, ok := strings.CutPrefix(channel, notifyPrefix)
+	return id, ok && id != ""
+}
 
 // DeliveredKey marks a match already pushed over SSE, so the Notification
 // Service can skip a redundant push (§6.3).
 func DeliveredKey(sessionID string) string { return "delivered:" + sessionID }
+
+// MatchedKey maps a user to the session they were just matched into.
+//
+// Written by the engine at commit, read by GET /pool/status. Without it the
+// polling fallback cannot work: commit clears the payload and queue entry, so a
+// matched user would be indistinguishable from one who never joined — both
+// reading as not_found, with no session id. §6.1 justifies fire-and-forget
+// Pub/Sub on the grounds that a dropped message only costs latency because the
+// client "falls back to polling and still finds its session", and this is the
+// key that makes that sentence true.
+//
+// Deliberately NOT removed by ClearUserState: the whole point is that it
+// outlives the queue entry.
+func MatchedKey(userID string) string { return "matched:" + userID }

@@ -12,15 +12,16 @@ Read `../CLAUDE.md` first (module root).
 
 - [x] **T—** `internal/config`, `internal/models`, `internal/spatial`, `internal/store`
 - [x] **T0** Verify the spatial ring test *(blocking)* — green 2026-09-12
-- [ ] **T1** `internal/obs` — logging and metrics
-- [ ] **T2** `internal/auth` — RS256 middleware
-- [ ] **T3** `internal/events` — Kafka interface + no-op
-- [ ] **T4** `internal/pool/registry.go` — in-process SSE routing
-- [ ] **T5** `internal/pool/stream.go` — SSE writer
-- [ ] **T6** `internal/pool/service.go` — join / re-attach / leave / overnight / status
-- [ ] **T7** `internal/pool/handler.go` — HTTP binding
-- [ ] **T8** `internal/reaper` — ghost sweep
-- [ ] **T9** `cmd/pooling/main.go` — wiring, routes, drain
+- [x] **T1** `internal/obs` — logging and metrics — done 2026-09-22, 10 tests green
+- [x] **T2** `internal/auth` — RS256 middleware — done 2026-09-22, 24 tests green
+- [x] **T3** `internal/events` — Kafka interface + no-op — done 2026-09-22, 5 tests green
+- [x] **T4** `internal/pool/registry.go` — in-process SSE routing — done 2026-09-22, 6 tests green against live Redis (`REDIS_ADDR=localhost:6379 go test ./internal/pool -race`). **Measured: 100 users → 1 Redis connection.**
+- [x] **T5** `internal/pool/stream.go` — SSE writer — done 2026-09-22, 9 tests green (no Redis needed)
+- [x] **T6** `internal/pool/service.go` — join / re-attach / leave / overnight / status — done 2026-09-22, 12 tests green. Surfaced two design gaps, both resolved and written into 04's amendment log: overnight now carries the **res-7** hex (§14.1), and a new **`matched:{user_id}`** key makes `/pool/status` able to report "matched" (§5 step 8).
+- [x] **T7** `internal/pool/handler.go` — HTTP binding — done 2026-09-22, 30 tests green in `internal/pool`. Adds `pool.Readiness` for the drain flag (T9 calls `StartDraining()` on SIGTERM, **before** the drain sleep).
+- [x] **T8** `internal/reaper` — ghost sweep — done 2026-09-22, 5 tests green. Adds `REAPER_INTERVAL` config, plus `store.ActiveHexes`/`QueueMembers`/`DeadUsers` (MGET-batched, one round trip per hex).
+- [x] **T9** `cmd/pooling/main.go` — wiring, routes, drain — done 2026-09-22. Binary starts, serves, verified manually end-to-end (join → SSE `queued` → disconnect leaves the user queued). Adds `LOG_LEVEL` config. 4 drain-ordering tests.
+      **Windows note:** `kill -TERM` from MSYS terminates the process instead of delivering a signal Go can observe, so the drain cannot be exercised end-to-end here — it works normally in a Linux container. `cmd/pooling/main_test.go` drives `drain()` directly so the ordering is verified on every platform.
 - [ ] **T10** Pooling integration test against live Redis
 - [ ] **T11** `internal/scoring` — cosine, weights, penalty, greedy
 - [ ] **T12** `internal/engine` — gather, worker, commit
@@ -676,7 +677,8 @@ Carry these forward; do not resolve them unilaterally.
 
 | # | Item | Surfaces in |
 |---|---|---|
-| 1 | **`/overnight` needs lat/lng for a res-5 cell**, but the payload strips coordinates and res-7 → res-5 conversion is unreliable (H3 parents do not contain children). Likely fix: `/overnight` takes lat/lng in its body. **Design change — needs a decision.** | T6 |
+| 1 | ~~`/overnight` needs lat/lng for a res-5 cell~~ **RESOLVED 2026-09-22:** the event carries the **res-7 hex** instead. Pooling already has it, no contract change, and it avoids reintroducing the parent-containment geometry that ruled out roll-up. `overnight_queue.h3_res5` → `h3_res7`; the batch expands k-rings. See 04 §14.1. | T6 ✓ |
+| 1b | **`GET /pool/status` could never report "matched"** — commit clears the queue entry, so a matched user read as `not_found` with no session id, contradicting 04 §5.1's justification for fire-and-forget Pub/Sub. **RESOLVED 2026-09-22:** new `matched:{user_id}` key, written by the engine at commit before it clears state. **T12 must write it.** | T6 ✓ / T12 |
 | 2 | Base weights `w_k` per category — owned by profile creation | T11 |
 | 3 | Vector dimensionality — constrained to 64–128 dims, enforced upstream | — |
 | 4 | Real Kafka producer replacing the no-op | T3 |

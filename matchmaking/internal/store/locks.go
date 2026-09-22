@@ -2,9 +2,16 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 )
+
+// ErrNotMatched means the user has no recorded match. Not a failure — it is the
+// normal answer for anyone still searching.
+var ErrNotMatched = errors.New("user has no recorded match")
 
 // --- Join lock (§5) ---
 
@@ -61,6 +68,42 @@ func (s *Store) IsAlive(ctx context.Context, userID string) (bool, error) {
 		return false, fmt.Errorf("exists heartbeat %s: %w", userID, err)
 	}
 	return n > 0, nil
+}
+
+// DeadUsers returns those whose heartbeat has expired, in ONE round trip.
+//
+// MGET rather than EXISTS per user: a dense hex holds up to batch_cap_per_side
+// (500) members, and checking them individually would be 500 round trips per
+// hex per sweep. MGET returns a nil entry for every missing key, which is
+// exactly the liveness answer.
+//
+// A user missing from hb is NOT necessarily gone — they may simply be between
+// beats — which is why heartbeat_ttl (30s) spans two client intervals (10s).
+// The TTL, not this call, is what tolerates a missed beat.
+func (s *Store) DeadUsers(ctx context.Context, userIDs []string) ([]string, error) {
+	if len(userIDs) == 0 {
+		return nil, nil
+	}
+
+	keys := make([]string, len(userIDs))
+	for i, id := range userIDs {
+		keys[i] = HeartbeatKey(id)
+	}
+
+	vals, err := s.rdb.MGet(ctx, keys...).Result()
+	if err != nil {
+		return nil, fmt.Errorf("mget heartbeats: %w", err)
+	}
+
+	// MGET preserves key order and always returns one entry per key, so index
+	// alignment with userIDs is safe here.
+	dead := make([]string, 0)
+	for i, v := range vals {
+		if v == nil {
+			dead = append(dead, userIDs[i])
+		}
+	}
+	return dead, nil
 }
 
 // --- Pair claim (§6 step 7) ---
@@ -154,6 +197,37 @@ func (s *Store) MarkDelivered(ctx context.Context, sessionID string, ttl time.Du
 		return fmt.Errorf("mark delivered %s: %w", sessionID, err)
 	}
 	return nil
+}
+
+// --- Match result (§6.1, polling fallback) ---
+
+// MarkMatched records which session a user was paired into.
+//
+// Called by the engine at commit, immediately before ClearUserState wipes the
+// queue entry. This key is what lets GET /pool/status answer "matched" at all —
+// see MatchedKey for why the polling fallback is otherwise broken.
+//
+// Best-effort like everything else in Redis (§3.1): losing it costs a polling
+// client the session id, and they recover through the Kafka-backed session
+// record instead.
+func (s *Store) MarkMatched(ctx context.Context, userID, sessionID string, ttl time.Duration) error {
+	if err := s.rdb.Set(ctx, MatchedKey(userID), sessionID, ttl).Err(); err != nil {
+		return fmt.Errorf("mark matched %s: %w", userID, err)
+	}
+	return nil
+}
+
+// MatchedSession returns the session a user was paired into.
+// Returns ErrNotMatched when there is none — not an error condition.
+func (s *Store) MatchedSession(ctx context.Context, userID string) (string, error) {
+	sessionID, err := s.rdb.Get(ctx, MatchedKey(userID)).Result()
+	if errors.Is(err, redis.Nil) {
+		return "", ErrNotMatched
+	}
+	if err != nil {
+		return "", fmt.Errorf("read matched %s: %w", userID, err)
+	}
+	return sessionID, nil
 }
 
 // --- Bulk cleanup ---

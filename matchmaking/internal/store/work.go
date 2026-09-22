@@ -71,6 +71,20 @@ func (s *Store) FinishHex(ctx context.Context, hex string, nextDue int64) (bool,
 	return n == 1, nil
 }
 
+// ActiveHexes returns every hex currently registered for processing.
+//
+// Used by the ghost reaper to find queues worth sweeping. mm:work is the right
+// source because a hex only appears here while someone is waiting in it, so
+// this never walks the keyspace — SCAN with a pattern is discouraged in
+// production and would be O(all keys) rather than O(active hexes).
+func (s *Store) ActiveHexes(ctx context.Context) ([]string, error) {
+	hexes, err := s.rdb.ZRange(ctx, WorkKey, 0, -1).Result()
+	if err != nil {
+		return nil, fmt.Errorf("list active hexes: %w", err)
+	}
+	return hexes, nil
+}
+
 // WorkDepth reports how many hexes are registered. Feeds metrics (§13).
 func (s *Store) WorkDepth(ctx context.Context) (int64, error) {
 	n, err := s.rdb.ZCard(ctx, WorkKey).Result()

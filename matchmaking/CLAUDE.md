@@ -57,12 +57,14 @@ Each was decided deliberately. If a change appears to require breaking one, **st
 | `internal/spatial` | done, **verified** | H3 wrapper + tests. T0 green 2026-09-12: rings are 1/6/12, not filled disks |
 | | | Measured reach at res 7 is shorter than 04 §7 claims — k=1 ≈ 2–3 km, k=2 ≈ 4–5 km, not 3–4 / 6. Decided to leave §7 as written and keep `MAX_K=2`; see `CLAUDE_CODE_CONTEXT.md` §8.2a. Do not tune the ladder off §7's reach column. |
 | `internal/store` | done, untested | Compiles; never touched a live Redis |
-| `internal/obs` | not started | T1 |
-| `internal/auth` | not started | T2 |
-| `internal/events` | not started | T3 |
-| `internal/pool` | not started | T4–T7 |
-| `internal/reaper` | not started | T8 |
-| `cmd/pooling` | not started | T9 |
+| `internal/obs` | done | `NewLogger`/`WithRequestID`/`FromContext` + 12 `mm_` collectors + `Handler()`. 10 tests green |
+| `internal/auth` | done | `LoadPublicKey`/`Middleware`/`UserID`. RS256 pinned twice; alg-confusion and `alg:none` covered by tests. 24 tests green. **Reference implementation for every other service** — see `docs/AUTH_SERVICE_OVERVIEW.md` |
+| `internal/events` | done | `Producer` interface + no-op, `SessionCreated`/`OvernightEnrolled`, topic constants. 5 tests green. **`SessionCreated` carries `hex_a`/`hex_b` per 04 §5 step 8** — TASKS.md's struct omitted them |
+| `internal/pool` | **done (T4–T7)** | `registry.go`: shared PubSub fan-out, **measured 100 users → 1 connection**. `stream.go`: SSE framing, ping, disconnect detection. `service.go`: join/re-attach/leave/heartbeat/overnight/status. `handler.go`: routes, status mapping, `Readiness` drain flag. 30 tests |
+| | | **`Leave` dequeues; `Detach` does not.** A dropped connection calls Detach (invariant 7) — using Leave there would make a rolling deploy drop every searcher |
+| | | **T12 MUST call `store.MarkMatched` at commit, before `ClearUserState`.** It is the only thing that survives commit, and `/pool/status` cannot report "matched" without it (04 §5 step 8) |
+| `internal/reaper` | done | Sweeps `mm:work` → `QueueMembers` → `DeadUsers` (one MGET per hex). Reaps on **heartbeat expiry, never connection state** — a live `hb` with a dropped connection is the reconnect window. **Never deregisters an empty hex** — that is `FinishHex`'s Lua script, and doing it here reintroduces the empty-queue race. 5 tests |
+| `cmd/pooling` | done | Wiring + lifecycle, no logic. Drain order: readiness FIRST, then hold streams, then cancel root ctx, then `srv.Shutdown`. 4 tests |
 | `internal/scoring` | not started | T11 |
 | `internal/engine` | not started | T12 |
 | `cmd/engine` | not started | T13 |
@@ -146,6 +148,16 @@ Do not load whole documents. Read the section you need.
 **IDEs strip imports.** `undefined: h3` at many line numbers with no error about the import itself means the import block was edited by the IDE. `go build` is the authority, not the editor.
 
 **`TxPipeline` is not a transaction.** MULTI/EXEC means "consecutive, nothing interleaved" — there is no rollback.
+
+**Sending on a closed channel panics, and a panic in a goroutine kills the PROCESS.** `recover()` only works in the goroutine that panicked, so a parent's `defer recover()` does not save you. In `pool.Registry` this would drop every held SSE stream on the instance, not just the one user's. The defence is that `Remove` closes under the write lock while `dispatch` sends under the read lock — mutually exclusive by construction. Verified: the same code with the close moved outside the lock panics within a few thousand rounds. Only safe because the send is non-blocking; holding a lock across a blocking send would deadlock the instance.
+
+**Redis processes SUBSCRIBE asynchronously.** Publishing immediately after `Add` races and can deliver to nobody. Tests must wait on `PUBSUB NUMSUB` rather than assuming the subscription has landed.
+
+**Windows cannot deliver SIGTERM.** `kill -TERM` from MSYS/git-bash terminates the process outright rather than handing Go an observable signal, so the SIGTERM drain cannot be tested end-to-end on this machine — it behaves normally in a Linux container. `cmd/pooling/main_test.go` drives `drain()` directly for that reason. Do not "fix" the signal handling based on Windows behaviour.
+
+**A write to a disconnected client SUCCEEDS.** It lands in the kernel send buffer and only errors much later, if ever — so `Send` returning nil proves nothing about whether anyone is listening. `c.Request.Context().Done()` is the only reliable disconnect signal, and it is what makes "connection lifetime equals queue lifetime" true (04 §4.7).
+
+**An SSE event without its trailing blank line never arrives.** The blank line terminates the frame; omit it and the client holds a half-read event forever, with no error on either side. Equally, every write must be flushed — Go buffers the response body, so an unflushed event sits in memory until the handler returns, which for a 90-second stream means the client sees nothing.
 
 ---
 

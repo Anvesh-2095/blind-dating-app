@@ -17,6 +17,8 @@ Frozen means changes are deliberate and logged, not that the document never move
 | 2026-09-12 | `models.Vectors` confirmed as the open map. The implementation had drifted to a fixed struct, contradicting decision #52; the struct's performance and type-safety arguments are now answered in-doc rather than left implicit. | 3.3 |
 | 2026-09-12 | Added the `affection` category ("your way of showing love") alongside the existing `date_idea`. Seven categories; `CATEGORY_WEIGHTS` redistributed. | 3.3, 11.2, reg. #59 |
 | 2026-09-12 | Stated the orthogonal-vector rule explicitly: shared-but-orthogonal stays in the denominator. Previously only in `02_MATCHMAKING_ALGORITHM_DESIGN.md` §6.3. | 6.2 |
+| 2026-09-22 | **Overnight enrollment carries the res-7 hex, not a res-5 cell.** Pooling cannot derive res 5 (payload strips lat/lng; H3 parents do not contain children). Partitioning the overnight pool by parent cell would reintroduce the boundary-stranding that ruled out roll-up. The batch expands k-rings from res 7 instead. Surfaced while implementing T6. | 14.1, reg. #60 |
+| 2026-09-22 | **New key `matched:{user_id}` → `session_id`.** Without it `GET /pool/status` could never return "matched" — commit clears the queue entry, so a matched user was indistinguishable from one who never joined. §5.1 justifies fire-and-forget Pub/Sub on the polling fallback finding the session; this is what makes that true. | 3, 3.1, 5 step 8, 11.1, reg. #61 |
 
 ---
 
@@ -161,6 +163,7 @@ This preserves queue position across a reconnect, so the attempt ladder (§5.1) 
 | `session_expiry` | ZSET | chat service | never | Timer wheel. Score = due-at, member = session_id |
 | `cooldown:{user_id}` | STRING | user service | `cooldown_hours` | Cached `cooldown_until`, write-through |
 | `delivered:{session_id}` | STRING | pooling, on SSE write | `delivered_ttl` (300s) | Suppresses redundant push notification |
+| `matched:{user_id}` | STRING | engine, at commit | `matched_ttl` (300s) | Session the user was paired into. Lets `/pool/status` answer "matched" after the queue entry is gone |
 
 ## 3.1 Exact formats and example values
 
@@ -529,10 +532,13 @@ SET claim:{A} <worker_id> NX EX 10
 
 ## Step 8 — Commit
 
-1. `ZREM` both from their live queues
-2. `DEL searching:{...}`, `DEL prompted:{...}`, `DEL maxk_seen:{...}`, `DEL payload:{...}`
-3. Emit `session-created` to Kafka
-4. `PUBLISH notify:{user_id}` for both
+1. `SET matched:{A} <session_id> EX matched_ttl`, same for B — **before** step 2
+2. `ZREM` both from their live queues
+3. `DEL searching:{...}`, `DEL prompted:{...}`, `DEL maxk_seen:{...}`, `DEL payload:{...}`
+4. Emit `session-created` to Kafka
+5. `PUBLISH notify:{user_id}` for both
+
+**`matched:` is written first, and is not cleared by step 3.** It is the only thing that survives the commit, and it exists so `GET /pool/status` can answer "matched" with a session id after the queue entry is gone. Writing it after the clear would leave a window where a polling client sees `not_found` for a match that already formed — which is precisely the case §5.1 promises is recoverable.
 
 Overnight-queue eviction is handled downstream by Spring Boot's `session-created` consumer (§14) — the engine holds no Postgres connection.
 
@@ -877,6 +883,7 @@ Nothing numeric is a constant. Every value below is an environment variable, par
 ```bash
 PORT=8080
 SHUTDOWN_DRAIN=60s
+LOG_LEVEL=info
 
 REDIS_ADDR=localhost:6379
 REDIS_PASSWORD=
@@ -893,6 +900,8 @@ HEARTBEAT_TTL=30s
 PROMPTED_TTL=600s
 MAXK_SEEN_TTL=900s
 DELIVERED_TTL=300s
+MATCHED_TTL=300s
+REAPER_INTERVAL=30s
 SSE_PING=20s
 ```
 
@@ -934,6 +943,9 @@ appears in `CATEGORY_WEIGHTS`.
 | `HEARTBEAT_TTL < JOIN_LOCK_TTL` | Otherwise live liveness with no lock → `/join` enqueues twice |
 | `PAYLOAD_TTL >= JOIN_LOCK_TTL` | A payload expiring before its queue entry strands the user |
 | `CATEGORY_WEIGHTS` sums to 1.0 | §6.2 assumes it |
+| `BATCH_TICK` > 0 | The attempt ladder divides by it; integer division by zero panics, and a panic in a request path kills the instance |
+| `ATTEMPTS_PER_K` >= 1 | Same indexing assumption as the floor count |
+| `REAPER_INTERVAL` > 0 | `time.NewTicker` panics on a non-positive duration, taking the reaper goroutine and the process with it |
 
 Fail-fast matters: crashing at boot means the deploy fails visibly and the old version keeps serving. The alternative is a service that starts healthy, passes readiness, and 503s on every request.
 
@@ -996,11 +1008,17 @@ The batch's *own* algorithm is out of scope. Its interface with the live matchma
 ```sql
 CREATE TABLE overnight_queue (
     user_id     UUID PRIMARY KEY REFERENCES users(user_id),
-    h3_res5     VARCHAR(16) NOT NULL,
+    h3_res7     VARCHAR(16) NOT NULL,
     enrolled_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE INDEX ON overnight_queue (h3_res5);
+CREATE INDEX ON overnight_queue (h3_res7);
 ```
+
+**Resolution 7, not 5 — amended 2026-09-22.** The original interface asked for a res-5 cell. Pooling cannot produce one: the queue payload strips lat/lng (§3.3), and res-7 → res-5 conversion is unreliable because H3 parents do not cleanly contain their children.
+
+That is not merely an implementation inconvenience. It is the **same geometry that ruled out hierarchical roll-up** for the live path (decision 23), and partitioning the overnight pool by parent cell would reintroduce the failure it was rejected for: two users either side of a res-5 boundary would never be compared, in exactly the sparse conditions the overnight batch exists to serve.
+
+**Consequence for the batch:** it groups by expanding k-rings from res 7 in memory — the same primitive the live engine already uses — rather than hard-partitioning by parent cell. With the whole city in memory and no latency pressure this is cheap, and it lets a distance penalty price separation continuously instead of a cell boundary cutting it off.
 
 **No vectors in the row.** The live queue carries a self-contained payload because the engine runs every 15 seconds and cannot afford a database round trip. The overnight batch runs once a day and is *already* querying Postgres to re-validate eligibility — so it joins `user_vectors` for free. Three columns instead of a 4 KB blob per user.
 
@@ -1115,6 +1133,8 @@ Every architectural decision with the alternative it displaced.
 | 51 | ZSET member is `user_id`; payload separate | Payload as member — `ZREM` needs exact bytes, re-attach is O(n) | 3.4 |
 | 52 | `vectors` as an open map | Fixed struct — every new category forces a coordinated redeploy | 3.3 |
 | 59 | Seven categories incl. `date_idea` and `affection` | Four structured traits only — subjective prompts are the higher signal pre-reveal | 3.3, 11.2 |
+| 60 | Overnight enrollment carries the res-7 hex | A res-5 parent cell — pooling cannot derive one, and parent partitioning strands boundary pairs | 14.1 |
+| 61 | `matched:{user_id}` key written at commit | Nothing — leaving `/pool/status` unable to ever report "matched", contradicting §5.1 | 5 step 8 |
 | 53 | Reduced match vectors, 64–128 dims | Raw 1536-dim embeddings — ~20 KB per category per user | 3.5 |
 
 ### HTTP surface

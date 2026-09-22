@@ -236,6 +236,51 @@ A `null` vector means "no data for this category" and drives the dynamic weight 
 
 ---
 
+## 5.1 Authentication: one issuer, local verification
+
+**Decided 2026-09-22.** A single Auth Service issues JWTs for every microservice. It is **built after matchmaking is complete**, and it will expose a **JWKS endpoint** rather than distributing a static public-key file.
+
+### Why this adds no per-request latency
+
+The Auth Service **issues** tokens; it is never called to **validate** one. RS256 is asymmetric: the Auth Service holds the private key and signs at login, and every other service holds only the public key and verifies locally, in-process. There is no network hop on the verification path, and the Auth Service being down does not stop any other service verifying the tokens it already issued.
+
+Measured on the development machine (Go `crypto/rsa`):
+
+| Operation | Cost |
+|---|---|
+| RS256-2048 **verify** | **~37 µs** |
+| RS256-2048 sign | ~1,150 µs |
+| RS256-4096 verify | ~343 µs |
+
+Verification is ~31× cheaper than signing, and the asymmetry points the right way — sign once per login, verify on every request. For scale, a local Redis round trip is ~200 µs–1 ms, so verification costs roughly 5–20% of a single Redis call. It will not be visible in the latency budget, even with pooling verifying independently of the gateway (04 §4.2), which is two verifications and still under 80 µs.
+
+Use 2048-bit. 4096 is ~9× slower to verify for no threat-model benefit here.
+
+**The alternative that WOULD cost latency — and is rejected:** OAuth2 token introspection (RFC 7662), where the resource server calls the auth server to validate each token. That is a network round trip per request (typically 1–20 ms) and a far worse failure mode, since auth being down would take every service down with it.
+
+### JWKS rather than a static key file
+
+`JWT_PUBLIC_KEY_PATH` (04 §11.1) reads the public key from a mounted file. That works, but rotating the signing key then requires redeploying every service. A JWKS endpoint, fetched at boot and refreshed on an interval, supports rotation without redeploys — and because the fetch is per-interval rather than per-request, it still adds nothing to the request path.
+
+**Migration note:** `matchmaking/internal/auth.LoadPublicKey(path string)` is file-based by design for now. When the Auth Service exists, it needs a sibling loader (or a small `KeyProvider` interface with file and JWKS implementations) plus a cache with a refresh ticker. Planned, not a surprise.
+
+### The real cost is revocation, not latency — DECIDED: Redis blocklist
+
+A JWT is valid until its `exp` and **cannot be un-issued**. Ban a user and their existing token keeps working until it expires.
+
+This matters here specifically because `user-flagged → ban` is a real flow (see `05_PROFILE_AND_MODERATION.md` §4.3). Without a revocation mechanism a banned user's token would stay valid, so the ban would not take effect at the gateway until expiry. The Chat Engine forcibly closing their WebSocket covers the live session, but nothing would stop them re-queueing or reconnecting on a new request.
+
+Two mitigations were weighed:
+
+1. **Short `exp` (5–15 min) plus refresh tokens.** Bounds the blast radius without any new lookup, but a banned user still has up to the `exp` window to act, and issuing/rotating refresh tokens is more moving parts.
+2. **A revocation blocklist in Redis.** Exact — the ban bites on the very next request — and reintroduces a per-request lookup in principle.
+
+**Decided 2026-09-22 (Anvesh): option 2, the Redis blocklist.** The lookup cost that would normally count against it is already paid: the gateway *already* performs a per-request Redis read — the `cooldown:{user_id}` write-through cache (§2.3, and 04 §10) — so the revocation check rides along in that same lookup at essentially zero marginal cost. `user-flagged` (§2.5) is what writes the block entry, consumed by User & Profile Core alongside the existing ban write. The Chat Engine's forced WebSocket close remains the mechanism for the *live* session; the blocklist is what stops the *next* request or reconnect attempt.
+
+**Not a gap in matchmaking.** Pooling correctly treats a structurally valid, unexpired token as valid; enforcing bans is the gateway's and User Core's job.
+
+---
+
 ## 6. Scalability Model
 
 **Geographic sharding via H3.** The core scaling idea: because matching is naturally local (nobody searching in Guwahati needs to be compared against someone in Bhopal), the entire matchmaking workload decomposes into independent, geography-keyed partitions. Every Redis key and every worker's unit of work is `f(lat, lng) → H3 hex → key` — a pure function, with no shared state and no coordination needed between hexes.

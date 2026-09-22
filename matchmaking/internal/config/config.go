@@ -15,6 +15,11 @@ type Config struct {
 	Port          string
 	ShutdownDrain time.Duration
 
+	// LogLevel is debug, info, warn or error. An unrecognised value falls back
+	// to info and warns rather than failing the boot — losing log verbosity is
+	// not worth refusing to start over.
+	LogLevel string
+
 	// --- redis ---
 	RedisAddr     string
 	RedisPassword string
@@ -44,6 +49,17 @@ type Config struct {
 	SSEPing      time.Duration
 	PayloadTTL   time.Duration
 	DeliveredTTL time.Duration
+
+	// MatchedTTL bounds how long GET /pool/status can still report a match.
+	// Written by the engine at commit; read by the polling fallback. Long
+	// enough that a backgrounded client can come back and learn its session id,
+	// short enough that the key is not a leak.
+	MatchedTTL time.Duration
+
+	// ReaperInterval is how often the ghost sweep runs. It should be
+	// comfortably longer than HeartbeatTTL: sweeping faster than heartbeats
+	// expire just burns Redis round trips finding nothing.
+	ReaperInterval time.Duration
 }
 
 // Load reads the environment and returns a validated Config.
@@ -52,6 +68,7 @@ func Load() (*Config, error) {
 	cfg := &Config{
 		Port:          getEnv("PORT", "8080"),
 		ShutdownDrain: getEnvDuration("SHUTDOWN_DRAIN", 60*time.Second),
+		LogLevel:      getEnv("LOG_LEVEL", "info"),
 
 		RedisAddr:     getEnv("REDIS_ADDR", "localhost:6379"),
 		RedisPassword: getEnv("REDIS_PASSWORD", ""),
@@ -78,6 +95,9 @@ func Load() (*Config, error) {
 
 		PayloadTTL:   getEnvDuration("PAYLOAD_TTL", 900*time.Second),
 		DeliveredTTL: getEnvDuration("DELIVERED_TTL", 300*time.Second),
+		MatchedTTL:   getEnvDuration("MATCHED_TTL", 300*time.Second),
+
+		ReaperInterval: getEnvDuration("REAPER_INTERVAL", 30*time.Second),
 	}
 
 	if err := cfg.validate(); err != nil {
@@ -120,6 +140,21 @@ func (c *Config) validate() error {
 
 	if c.BatchCapPerSide < 1 {
 		return fmt.Errorf("BATCH_CAP_PER_SIDE must be >= 1, got %d", c.BatchCapPerSide)
+	}
+
+	// The attempt ladder divides by this (§6.1). Integer division by zero
+	// panics, and a panic in a request path takes the whole instance down.
+	if c.BatchTick <= 0 {
+		return fmt.Errorf("BATCH_TICK must be > 0, got %v", c.BatchTick)
+	}
+	if c.AttemptsPerK < 1 {
+		return fmt.Errorf("ATTEMPTS_PER_K must be >= 1, got %d", c.AttemptsPerK)
+	}
+
+	// time.NewTicker panics on a non-positive duration, and a panic in the
+	// reaper goroutine takes the whole instance down with it.
+	if c.ReaperInterval <= 0 {
+		return fmt.Errorf("REAPER_INTERVAL must be > 0, got %v", c.ReaperInterval)
 	}
 	if c.HeartbeatTTL >= c.JoinLockTTL {
 		return fmt.Errorf("HEARTBEAT_TTL (%v) must be shorter than JOIN_LOCK_TTL (%v)",
