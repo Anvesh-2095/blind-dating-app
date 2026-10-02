@@ -1,0 +1,25 @@
+# The build context is the whole module, so keep out anything that would
+# invalidate the layer cache or leak into an image.
+
+# SECRETS. keys/ holds the dev private key; .env holds local overrides.
+# Neither must ever enter an image layer — a layer is readable by anyone who
+# can pull it, even if a later stage deletes the file.
+keys/
+.env
+
+# Build output. The image builds its own binary; copying a host binary in
+# would ship a Windows executable into a Linux image.
+bin/
+*.exe
+
+# Scratch and IDE.
+tmp/
+.idea/
+.vscode/
+
+# Docs and git history add nothing to a build but do bust the cache on every
+# edit.
+docs/
+*.md
+.git/
+.gitignore

@@ -1,0 +1,107 @@
+# Local matchmaking stack: redis + pooling + engine.
+#
+# Run from the MODULE ROOT so the build context picks up the Go source:
+#   docker compose -f deploy/docker-compose.yml up --build
+#
+# Needs a JWT keypair first — see ../README.md:
+#   mkdir -p keys && openssl genpkey ... && openssl rsa -pubout ...
+
+name: blind-matchmaking
+
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    # NO AOF, deliberately (04 §3.2). Persistence in Redis is a server-wide
+    # setting and cannot be scoped per key, so rather than pay AOF's write
+    # cost on heartbeats and claims that need none, nothing durable is kept in
+    # Redis at all. Everything here is reconstructible.
+    command: ["redis-server", "--appendonly", "no", "--save", ""]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  pooling:
+    build:
+      # Module root, not deploy/ — the Dockerfile copies the whole module.
+      context: ..
+      dockerfile: deploy/pooling.Dockerfile
+    ports:
+      - "8080:8080"
+    depends_on:
+      redis:
+        # Waits for the healthcheck, not just for the container to exist.
+        # store.New pings at boot and exits if Redis is unreachable, so
+        # starting early would just crash-loop.
+        condition: service_healthy
+    environment:
+      PORT: "8080"
+      LOG_LEVEL: info
+      REDIS_ADDR: redis:6379
+      JWT_PUBLIC_KEY_PATH: /keys/jwt_public.pem
+      H3_RESOLUTION: "7"
+      MAX_K: "2"
+      BATCH_TICK: 15s
+      ATTEMPTS_PER_K: "2"
+      SCORE_FLOORS: "0.75,0.65,0.60,0.50,0.45,0.35"
+      DISTANCE_PENALTY: "0.00,0.05,0.10"
+      BATCH_CAP_PER_SIDE: "500"
+      JOIN_LOCK_TTL: 900s
+      PAYLOAD_TTL: 900s
+      HEARTBEAT_TTL: 30s
+      PROMPTED_TTL: 600s
+      MAXK_SEEN_TTL: 900s
+      DELIVERED_TTL: 300s
+      MATCHED_TTL: 300s
+      SSE_PING: 20s
+      REAPER_INTERVAL: 30s
+      SHUTDOWN_DRAIN: 60s
+    volumes:
+      # Public key only. The private key must never reach this container — it
+      # verifies tokens and must not be able to mint one (04 §4.2).
+      - ../keys/jwt_public.pem:/keys/jwt_public.pem:ro
+    # MUST exceed SHUTDOWN_DRAIN. Compose defaults to 10s, which would SIGKILL
+    # partway through a 60s drain and drop every held SSE stream — precisely
+    # the rolling-deploy failure the drain exists to prevent (04 §2.2).
+    stop_grace_period: 75s
+
+  engine:
+    build:
+      context: ..
+      dockerfile: deploy/engine.Dockerfile
+    ports:
+      # Metrics and liveness only; the engine serves no client API.
+      - "8081:8081"
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      PORT: "8081"
+      LOG_LEVEL: info
+      REDIS_ADDR: redis:6379
+      H3_RESOLUTION: "7"
+      MAX_K: "2"
+      BATCH_TICK: 15s
+      ATTEMPTS_PER_K: "2"
+      SCORE_FLOORS: "0.75,0.65,0.60,0.50,0.45,0.35"
+      DISTANCE_PENALTY: "0.00,0.05,0.10"
+      BATCH_CAP_PER_SIDE: "500"
+      CLAIM_TTL: 10s
+      WORK_LEASE_TTL: 30s
+      PROMPTED_TTL: 600s
+      MAXK_SEEN_TTL: 900s
+      MATCHED_TTL: 300s
+      # Seven categories, must sum to 1.0 — validated at boot.
+      CATEGORY_WEIGHTS: "music:0.15,books:0.10,cinema:0.10,travel:0.10,date_idea:0.15,affection:0.15,chat_style:0.25"
+      # Defaults to NumCPU when unset.
+      ENGINE_WORKERS: "2"
+      # Unused by the engine but validated by the shared config loader.
+      JWT_PUBLIC_KEY_PATH: /keys/jwt_public.pem
+      REAPER_INTERVAL: 30s
+    volumes:
+      - ../keys/jwt_public.pem:/keys/jwt_public.pem:ro
+    # No drain needed — a cancelled worker's lease simply expires.
+    stop_grace_period: 20s

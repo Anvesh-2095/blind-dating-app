@@ -65,9 +65,10 @@ Each was decided deliberately. If a change appears to require breaking one, **st
 | | | **T12 MUST call `store.MarkMatched` at commit, before `ClearUserState`.** It is the only thing that survives commit, and `/pool/status` cannot report "matched" without it (04 §5 step 8) |
 | `internal/reaper` | done | Sweeps `mm:work` → `QueueMembers` → `DeadUsers` (one MGET per hex). Reaps on **heartbeat expiry, never connection state** — a live `hb` with a dropped connection is the reconnect window. **Never deregisters an empty hex** — that is `FinishHex`'s Lua script, and doing it here reintroduces the empty-queue race. 5 tests |
 | `cmd/pooling` | done | Wiring + lifecycle, no logic. Drain order: readiness FIRST, then hold streams, then cancel root ctx, then `srv.Shutdown`. 4 tests |
-| `internal/scoring` | not started | T11 |
-| `internal/engine` | not started | T12 |
-| `cmd/engine` | not started | T13 |
+| `internal/scoring` | done | `Cosine` (never NaN), `ParseWeights`/`Score` (dynamic normalization, dual-sided chat style), `Effective`, `Solve` (greedy). 79 assertions, no Redis. Canonical 04 §6.3 example passes |
+| | | **`Candidate.Ring` IS the grid distance** for centre↔ring pairs, so the symmetry rule needs no `GridDistance` call — that would be cgo, 250k times per hex |
+| `internal/engine` | done | `gather.go` (centre/ring split, K from wait), `worker.go` (tick loop, maxk_seen, prompt gating), `commit.go` (claim both or neither). 8 unit + 10 integration tests |
+| `cmd/engine` | done | Workers = `NumCPU` by default. **No drain window** — a cancelled worker's lease expires and another picks the hex up |
 
 **Work in the order given in `TASKS.md`.** It is dependency-ordered. Do not skip ahead.
 

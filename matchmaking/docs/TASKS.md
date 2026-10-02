@@ -23,11 +23,11 @@ Read `../CLAUDE.md` first (module root).
 - [x] **T9** `cmd/pooling/main.go` — wiring, routes, drain — done 2026-09-22. Binary starts, serves, verified manually end-to-end (join → SSE `queued` → disconnect leaves the user queued). Adds `LOG_LEVEL` config. 4 drain-ordering tests.
       **Windows note:** `kill -TERM` from MSYS terminates the process instead of delivering a signal Go can observe, so the drain cannot be exercised end-to-end here — it works normally in a Linux container. `cmd/pooling/main_test.go` drives `drain()` directly so the ordering is verified on every platform.
 - [ ] **T10** Pooling integration test against live Redis
-- [ ] **T11** `internal/scoring` — cosine, weights, penalty, greedy
-- [ ] **T12** `internal/engine` — gather, worker, commit
-- [ ] **T13** `cmd/engine/main.go`
-- [ ] **T14** Engine integration test
-- [ ] **T15** Dockerfiles + compose
+- [x] **T11** `internal/scoring` — cosine, weights, penalty, greedy — done 2026-09-24, 79 assertions green, no Redis needed. Canonical 04 §6.3 worked example passes (X taken, Z excluded).
+- [x] **T12** `internal/engine` — gather, worker, commit — done 2026-10-01, 8 unit tests green. `GatherParams` struct instead of 8 positional args (maxK/attemptsPerK are both int and adjacent — transposing them compiles and silently breaks the ladder).
+- [x] **T13** `cmd/engine/main.go` — done 2026-10-01. Adds `CATEGORY_WEIGHTS` (closes old Q4) and `ENGINE_WORKERS` config. **Verified end-to-end with pooling:** two users joined, engine matched them at attempt 2, both received the same `session_id` over SSE.
+- [x] **T14** Engine integration test — done 2026-10-01, all 10 scenarios green. Scenario 7 runs 8 concurrent workers on one pair: exactly 1 commits, 7 get `ErrClaimLost`.
+- [x] **T15** Dockerfiles + compose — done 2026-10-01. `debian:bookworm-slim` runtime (not distroless: no shell means no `HEALTHCHECK`), cgo on, non-root, `.dockerignore` excludes `keys/`.
 
 ---
 

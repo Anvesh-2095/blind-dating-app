@@ -147,7 +147,9 @@ func joinHandler(svc *Service, cfg *config.Config) gin.HandlerFunc {
 				}); err != nil {
 					return true
 				}
-				obs.PromptReachedTotal.Inc()
+				// NOT counted here. mm_prompt_reached_total is incremented by
+				// the ENGINE, which is what decides exhaustion; counting the
+				// relay too would double it, since both processes are scraped.
 				return false
 
 			default:

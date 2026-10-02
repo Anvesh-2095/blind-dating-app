@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -38,6 +39,16 @@ type Config struct {
 	ScoreFloors     []float64
 	DistancePenalty []float64
 	BatchCapPerSide int
+
+	// CategoryWeights is kept as the RAW string. scoring.ParseWeights validates
+	// it and main fails the boot on error — parsing here would make config
+	// import scoring for one call, and this is the only consumer.
+	CategoryWeights string
+
+	// EngineWorkers is how many goroutines lease hexes concurrently. Defaults
+	// to NumCPU: the work is CPU-bound vector maths, so more workers than
+	// cores just adds scheduling overhead.
+	EngineWorkers int
 
 	// --- ttls ---
 	JoinLockTTL  time.Duration
@@ -84,6 +95,9 @@ func Load() (*Config, error) {
 		ScoreFloors:     getEnvFloats("SCORE_FLOORS", []float64{0.75, 0.65, 0.60, 0.50, 0.45, 0.35}),
 		DistancePenalty: getEnvFloats("DISTANCE_PENALTY", []float64{0.00, 0.05, 0.10}),
 		BatchCapPerSide: getEnvInt("BATCH_CAP_PER_SIDE", 500),
+
+		CategoryWeights: getEnv("CATEGORY_WEIGHTS", ""),
+		EngineWorkers:   getEnvInt("ENGINE_WORKERS", runtime.NumCPU()),
 
 		JoinLockTTL:  getEnvDuration("JOIN_LOCK_TTL", 900*time.Second),
 		HeartbeatTTL: getEnvDuration("HEARTBEAT_TTL", 30*time.Second),
@@ -155,6 +169,12 @@ func (c *Config) validate() error {
 	// reaper goroutine takes the whole instance down with it.
 	if c.ReaperInterval <= 0 {
 		return fmt.Errorf("REAPER_INTERVAL must be > 0, got %v", c.ReaperInterval)
+	}
+
+	// Zero workers starts an engine that leases nothing and matches nobody,
+	// while passing every health check.
+	if c.EngineWorkers < 1 {
+		return fmt.Errorf("ENGINE_WORKERS must be >= 1, got %d", c.EngineWorkers)
 	}
 	if c.HeartbeatTTL >= c.JoinLockTTL {
 		return fmt.Errorf("HEARTBEAT_TTL (%v) must be shorter than JOIN_LOCK_TTL (%v)",

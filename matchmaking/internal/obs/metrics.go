@@ -75,6 +75,10 @@ var (
 
 	// PromptReachedTotal over total searches gives the prompt reach rate —
 	// whether the ladder is long enough.
+	//
+	// INCREMENTED BY THE ENGINE ONLY. The engine decides exhaustion; pooling
+	// merely relays the event to a held stream. Counting in both would double
+	// the figure, since both processes are scraped into the same series.
 	PromptReachedTotal = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "mm_prompt_reached_total",
 		Help: "Searches that exhausted all attempts and triggered the prompt.",

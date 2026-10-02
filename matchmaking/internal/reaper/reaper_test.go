@@ -73,6 +73,11 @@ func enqueue(t *testing.T, st *store.Store, ctx context.Context, hex, userID str
 		bg := context.Background()
 		_ = st.Dequeue(bg, userID, hex)
 		_ = st.ClearUserState(bg, userID)
+		// mm:work has NO TTL — entries are only removed by the engine's
+		// FinishHex. Without this the fake hexes these tests invent accumulate
+		// in the shared registry, and a real engine worker then leases one and
+		// fails because it is not a valid H3 cell.
+		_ = st.Raw().ZRem(bg, store.WorkKey, hex).Err()
 	})
 }
 
