@@ -1,0 +1,28 @@
+# Local Postgres for the auth service.
+#
+#   export AUTH_DB_PASSWORD=<anything>
+#   docker compose -f deploy/docker-compose.yml up -d
+#
+# Host port 5433, not 5432, so it cannot clash with another service's Postgres.
+
+name: blind-auth
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_DB: auth
+      POSTGRES_USER: auth
+      POSTGRES_PASSWORD: ${AUTH_DB_PASSWORD:?set AUTH_DB_PASSWORD}
+    volumes:
+      - auth-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U auth -d auth"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  auth-pgdata:

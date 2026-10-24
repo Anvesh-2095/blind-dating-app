@@ -1,0 +1,18 @@
+server:
+  port: 8081   # 8080 is the pooling service
+
+spring:
+  config:
+    # Local dev: read auth_service/.env (KEY=value lines) if it exists. A real
+    # environment variable of the same name still wins over the file.
+    import: optional:file:.env[.properties]
+  datasource:
+    url: ${AUTH_DB_URL:jdbc:postgresql://localhost:5433/auth}
+    username: ${AUTH_DB_USER:auth}
+    password: ${AUTH_DB_PASSWORD}   # no default on purpose: startup fails if unset
+
+auth:
+  issuer: ${AUTH_ISSUER}            # required, no default
+  private-key-b64: ${AUTH_PRIVATE_KEY_B64:}
+  private-key-path: ${AUTH_PRIVATE_KEY_PATH:}
+  access-ttl: ${AUTH_ACCESS_TTL:15m}
